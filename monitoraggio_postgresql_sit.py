@@ -13,28 +13,28 @@
 '''
 
 #from msilib import type_short
-import os, sys, re  # ,shutil,glob
+import os  # ,shutil,glob
+import re
+import sys
+
+import psycopg2
 
 #import getopt  # per gestire gli input
 
 #import pymssql
 
 
-import psycopg2
 
 
 currentdir = os.path.dirname(os.path.realpath(__file__))
 parentdir = os.path.dirname(currentdir)
 sys.path.append(parentdir)
+import logging
+
 from credenziali import *
-
-
-
-
 
 #import requests
 
-import logging
 
 path=os.path.dirname(sys.argv[0]) 
 nome=os.path.basename(__file__).replace('.py','')
@@ -46,10 +46,7 @@ errorfile='{0}/log/error_{1}.log'.format(path,nome)
 
 
 import time
-
 from datetime import datetime
-
-
 
 # Create a custom logger
 logging.basicConfig(
@@ -82,21 +79,22 @@ f_handler.setFormatter(cc_format)
 
 
 # libreria per invio mail
-import email, smtplib, ssl
+import email
 import mimetypes
-from email.mime.multipart import MIMEMultipart
+import smtplib
+import ssl
 from email import encoders
 from email.message import Message
 from email.mime.audio import MIMEAudio
 from email.mime.base import MIMEBase
 from email.mime.image import MIMEImage
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+
 from invio_messaggio import *
 
-
-
 TRESHOLD_RUNTIME_SEC = 200
-INTERVALLO_SEC = 30
+INTERVALLO_SEC = 600
 
 
 def get_query_attive(HOST_SERVER):
