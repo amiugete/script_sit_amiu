@@ -268,7 +268,8 @@ def main():
                         
     curr = conn.cursor()
     
-    query_registrazioni= '''select r.codice,
+    query_registrazioni= '''select distinct 
+    r.codice,
 pe.id_ekovision,
 pe.cognome, pe.nome,
 r.id_percorso, 
@@ -284,8 +285,11 @@ mmq.descrizione as descr_qualifica,
 vpes.matricola
 from servizi.registrazioni r 
 left join totem.mapping_mansioni_qualifiche mmq on mmq.id_qualifica=r.id_qualifica 
-left join v_personale_ekovision_step1 vpes on r.codice::numeric = vpes.codice_badge::numeric
-left join totem.mezzi_infopm mi on trim(mi.sportello) = trim(lpad(r.sportello,5,'0')) 
+left join totem.badge_provvisori bp 
+	on r.codice::numeric = bp.badge and r.datalav between bp.da_data_badge and bp.a_data_badge 
+left join totem.v_personale_ekovision_step1 vpes 
+	on r.codice::numeric = vpes.codice_badge::numeric
+	or (bp.cod_az::text = vpes.azienda and trim(lpad(bp.matricola::text,5,'0')) = vpes.matricola)left join totem.mezzi_infopm mi on trim(mi.sportello) = trim(lpad(r.sportello,5,'0')) 
 left join totem.mezzi_ekovision me on trim(replace(mi.targa, ' ',''))=trim(replace(me.targa, ' ','')) 
 left join (SELECT 
 	nome, cognome, dt_nascita, max(pe.id_ekovision) as id_ekovision
@@ -342,7 +346,7 @@ order by 3
     
     
     query_badge_temporanei='''
-    select r.codice,
+    select distinct r.codice,
     r.id_percorso, 
     to_char(r.datalav, 'YYYYMMDD') as data_percorso, 
     r.id_qualifica, 
@@ -669,6 +673,7 @@ order by 3
                 
                 try: 
                     letture2 = response2.json()
+                    letture2_iniziale = letture2
                     update_db='''update totem.semaforo_ws_sl 
                     set funzionano = true
                     WHERE funzionano = false
@@ -744,7 +749,7 @@ order by 3
                         letture2['schede_lavoro'][0]['risorse_tecniche'][rt])
                     )
                     id_rt.append(letture2['schede_lavoro'][0]['risorse_tecniche'][rt]['id'])
-                    targa_rt.append(letture2['schede_lavoro'][0]['risorse_tecniche'][rt]['targa'])
+                    targa_rt.append(letture2['schede_lavoro'][0]['risorse_tecniche'][rt]['targa'].strip())
                     progr_rt.append(letture2['schede_lavoro'][0]['risorse_tecniche'][rt]['id_progressivo'])
                     if int(letture2['schede_lavoro'][0]['risorse_tecniche'][rt]['id']) == 0: 
                         tipo_inserimento_rt.append(0)
@@ -816,7 +821,7 @@ order by 3
                         id_ru_eko = rr[1]
                         id_rt_eko = rr[10]
                         
-                        if id_ru_eko not in id_ru or (id_rt_eko is not None and id_rt_eko not in id_rt):
+                        if (id_ru_eko is not None and id_ru_eko not in id_ru) or (id_rt_eko is not None and id_rt_eko not in id_rt):
                             
                                 
                             # ci sono delle incongruenze per cui mando notifica
@@ -825,7 +830,7 @@ order by 3
                             ) <b>è già eseguita su Ekovision</b>. Non posso caricare personale e mezzi registrati sul totem.
                             <br>Si segnalano le seguenti anomalie<ul>: 
                             '''
-                            if id_ru_eko not in id_ru:
+                            if id_ru_eko is not None and id_ru_eko not in id_ru:
                                 msg = f'''{msg}
                                 <li>Personale non caricato correttamente</li>'''
                             if id_rt_eko is not None and id_rt_eko not in id_rt:
@@ -929,7 +934,15 @@ order by 3
                             logger.info('Dovrei inserire la risorsa tecnica con sportello {0}, targa = "{1}"'.format(sportello, targa))
                             logger.debug(id_rt)
                             # verifico se targa già presente
-                            if targa in targa_rt:
+                            if targa is None: 
+                                msg= f'''Sulla scheda di lavoro con id {id_scheda} (codice percorso {cod_percorso} - {letture2['schede_lavoro'][0]['descr_scheda_lav']} 
+                                    del {datalav}) è stato inserito lo sportello {sportello} per cui non trovo una targa corrispondente.
+                                    <br>Verificare il mezzo'''
+                                warning_message_mail(msg, 'assterritorio@amiu.genova.it', os.path.basename(__file__), logger, 
+                                                     'PROBLEMA TOTEM - Sportello senza targa')
+                                
+                                
+                            elif targa.strip() in targa_rt:
                                 logger.info('La scheda ha già la risorsa tecnica con sportello {0} - targa {1} con indice {2}'.format(sportello, targa, targa_rt.index(targa)))
                                 # prendo il progressivo della risorsa tecnica da usare per inserire la risorsa umana
                                 progressivo_tmp = progr_rt[targa_rt.index(targa)]
@@ -943,26 +956,49 @@ order by 3
                                     # se id = 0 signigica che è una risorsa tecnica non è statadefinita  va modificata la prima risorsa tecnica
                                     insert_update_rt = 0
                                     if int(letture2['schede_lavoro'][0]['risorse_tecniche'][0]['id']) == 0 :
-                                        logger.warning('La scheda non ha nessuna risorsa tecnica, la aggiorno'.format(id_rt_eko))
+                                        logger.info('La scheda non ha nessuna risorsa tecnica, la aggiorno'.format(id_rt_eko))
                                         insert_update_rt = 1    
                                     elif int(letture2['schede_lavoro'][0]['risorse_tecniche'][0]['id']) > 0 and tipo_inserimento_rt[0] == 1:
                                         logger.warning('La scheda ha una risorsa tecnica predefinita, la aggiorno con id {0} da totem'.format(id_rt_eko))
                                         #letture2['schede_lavoro'][0]['risorse_tecniche'][0]['id']=id_rt_eko 
                                         insert_update_rt = 1     
                                     else:
-                                        testo_mail= f'''{incipit_mail_test}
-                                        La scheda di lavoro con id {id_scheda} (codice percorso {cod_percorso} - {letture2['schede_lavoro'][0]['descr_scheda_lav']} 
-                                        del {datalav}) ha una risorsa tecnica con targa {letture2['schede_lavoro'][0]['risorse_tecniche'][0]['targa']} 
-                                        impostata manualmente su Ekovision, 
-                                        ma dalle info del totem dovrebbe essere modificata con sportello {sportello}.
-                                        <br>Verificare le informazioni inserite dall'operatore con badge {codice_badge} 
-                                        ed eventualmente correggere Ekovision''' 
-                                        
-                                        #warning_message_mail(testo_mail, 'roberto.marzocchi@amiu.genova.it', os.path.basename(__file__), logger, 'Scheda di lavoro con risorsa tecnica da modificare')
-                                        
-                                        mails_percorso = cerco_mail(curr_c, cod_percorso, datalav, logger)
-                                        totem_message_mail(test, testo_mail, mails_percorso,  os.path.basename(__file__), logger, 'Scheda di lavoro con risorsa tecnica da modificare')
-                                                        
+                                        if targa.strip() != letture2['schede_lavoro'][0]['risorse_tecniche'][0]['targa'].strip():
+                                            logger.info('''C'è già un mezzo inserito e non corrisponde. Invio mail''')
+                                            testo_mail= f'''{incipit_mail_test}
+                                            La scheda di lavoro con id {id_scheda} (codice percorso {cod_percorso} - {letture2['schede_lavoro'][0]['descr_scheda_lav']} 
+                                            del {datalav}) ha una risorsa tecnica con targa {letture2['schede_lavoro'][0]['risorse_tecniche'][0]['targa']} 
+                                            impostata manualmente su Ekovision, 
+                                            ma dalle info del totem dovrebbe essere modificata con sportello {sportello} (targa {targa}).
+                                            <br>Verificare le informazioni inserite dall'operatore con badge {codice_badge} 
+                                            ed eventualmente correggere Ekovision:
+                                            ''' 
+                                            
+                                            testo_mail=f'''{testo_mail}
+                                            <ul> 
+                                            <li>cod percorso: {cod_percorso}</li>
+                                            <li>data: {datetime.strptime(datalav, '%Y%m%d').strftime('%d/%m/%Y')}</li>
+                                            
+                                            <ul>                      
+                                            <li>badge: {codice_badge} ({cognome_ru} {nome_ru})</li>
+                                            <li>id risorsa umana ekovision: {id_ekovision_mail} </li>
+                                            <li>mansione: {descr_qualifica} (id {id_mansione}) </li>'''
+                                            # se c'è un mezzo
+                                            if sportello:
+                                                testo_mail =f'''{testo_mail}<li>sportello: {sportello} (Targa: {targa})</li>
+                                                    <li>id risorsa tecnica ekovision: {id_rt_eko_mail} </li>'''
+                                            else: 
+                                                testo_mail=f'''{testo_mail}<li>Nessun mezzo registrato</li>'''
+                                            testo_mail=f'''{testo_mail}
+                                            <li>data inserimento su totem: {datainsert_registrazione.strftime('%d/%m/%Y %H:%M')} </li>
+                                            </ul></ul>'''
+                                            
+                                            #warning_message_mail(testo_mail, 'roberto.marzocchi@amiu.genova.it', os.path.basename(__file__), logger, 'Scheda di lavoro con risorsa tecnica da modificare')
+                                            
+                                            mails_percorso = cerco_mail(curr_c, cod_percorso, datalav, logger)
+                                            totem_message_mail(test, testo_mail, mails_percorso,  os.path.basename(__file__), logger, 'Scheda di lavoro con risorsa tecnica da modificare')
+                                        else:
+                                            logger.info('Il mezzo corretto era già presente')                    
                                                         
                                     if insert_update_rt == 1 :
                                         # cambio tipo inserimento rt
@@ -998,17 +1034,10 @@ order by 3
                                             update_rt=1
                                             id_progresssivo_tmp=letture2['schede_lavoro'][0]['risorse_tecniche'][rtt]['id_progressivo']
                                             
-                                        else:    
-                                            testo_mail= f'''{incipit_mail_test}
-                                            La scheda di lavoro con id {id_scheda} (codice percorso {cod_percorso} - {letture2['schede_lavoro'][0]['descr_scheda_lav']} 
-                                            del {datalav}) ha più risorse tecniche già impostate manualmente su Ekovision, 
-                                            ma dalle info del totem dovrebbe esserci anche lo sportello {sportello}.
-                                            <br>Verificare le informazioni inserite dall'operatore con badge {codice_badge} 
-                                            ed eventualmente correggere Ekovision''' 
-                                            mails_percorso = cerco_mail(curr_c, cod_percorso, datalav, logger)
-                                            totem_message_mail(test, testo_mail, mails_percorso,  os.path.basename(__file__), logger, 'Scheda di lavoro con risorsa tecnica da modificare')
-                                            #warning_message_mail(testo_mail, 'roberto.marzocchi@amiu.genova.it', os.path.basename(__file__), logger, 'Scheda di lavoro con risorsa tecnica da modificare')
-                                            break # inutile andare al passo successivo
+                                        else:
+                                            logger.info('Vado alla RT successiva')
+                                            
+                                             # inutile andare al passo successivo
                                         if update_rt==1:
                                             # cambio a 2 per non toccarla più
                                             tipo_inserimento_rt[rtt]=2
@@ -1020,6 +1049,38 @@ order by 3
                                             break # esco dal ciclo
                                         # vado al passo successivo
                                         rtt=rtt+1
+                                    if update_rt == 0: 
+                                        logger.warning('Non ho trovato mezzi inseribili')    
+                                        testo_mail= f'''{incipit_mail_test}
+                                        La scheda di lavoro con id {id_scheda} (codice percorso {cod_percorso} - {letture2['schede_lavoro'][0]['descr_scheda_lav']} 
+                                        del {datalav}) ha più risorse tecniche già impostate manualmente su Ekovision, 
+                                        ma dalle info del totem dovrebbe esserci anche lo sportello {sportello}.
+                                        <br>Verificare le informazioni inserite dall'operatore con badge {codice_badge} 
+                                        ed eventualmente correggere Ekovision:''' 
+                                        testo_mail=f'''{testo_mail}
+                                        <ul> 
+                                        <li>cod percorso: {cod_percorso}</li>
+                                        <li>data: {datetime.strptime(datalav, '%Y%m%d').strftime('%d/%m/%Y')}</li>
+                                        
+                                        <ul>                      
+                                        <li>badge: {codice_badge} ({cognome_ru} {nome_ru})</li>
+                                        <li>id risorsa umana ekovision: {id_ekovision_mail} </li>
+                                        <li>mansione: {descr_qualifica} (id {id_mansione}) </li>'''
+                                        # se c'è un mezzo
+                                        if sportello:
+                                            testo_mail =f'''{testo_mail}<li>sportello: {sportello} (Targa: {targa})</li>
+                                                <li>id risorsa tecnica ekovision: {id_rt_eko_mail} </li>'''
+                                        else: 
+                                            testo_mail=f'''{testo_mail}<li>Nessun mezzo registrato</li>'''
+                                        testo_mail=f'''{testo_mail}
+                                        <li>data inserimento su totem: {datainsert_registrazione.strftime('%d/%m/%Y %H:%M')} </li>
+                                        </ul></ul>'''
+                                        mails_percorso = cerco_mail(curr_c, cod_percorso, datalav, logger)
+                                        totem_message_mail(test, testo_mail, mails_percorso,  os.path.basename(__file__), logger, 'Scheda di lavoro con risorsa tecnica da modificare')
+                                        #warning_message_mail(testo_mail, 'roberto.marzocchi@amiu.genova.it', os.path.basename(__file__), logger, 'Scheda di lavoro con risorsa tecnica da modificare')
+                                        break    
+                                    
+                                    
                         if id_progressivo_tmp is None:
                             if len(letture2['schede_lavoro'][0]['risorse_tecniche'])>=1:
                                 id_progressivo_tmp=1
@@ -1033,7 +1094,8 @@ order by 3
                             if int(flg_auti[id_ru.index(id_ekovision)]) == 1 and sportello is None:
                                 logger.info('La risorsa umana id {0} è autista su Ekovision ma va tolto'.format(id_ekovision))
                                 letture2['schede_lavoro'][0]['risorse_umane'][id_ru.index(id_ekovision)]['flg_autista']=0
-                            elif int(flg_auti[id_ru.index(id_ekovision)]) == 0 and sportello is not None:
+                            #elif int(flg_auti[id_ru.index(id_ekovision)]) == 0 and sportello is not None:
+                            elif sportello is not None:
                                 logger.info('La risorsa umana con id {0} non è autista su Ekovision, ma lo è dalle info del totem --> correggo'.format(id_ekovision))
                                 letture2['schede_lavoro'][0]['risorse_umane'][id_ru.index(id_ekovision)]['flg_autista']=1
                         
@@ -1048,10 +1110,10 @@ order by 3
                             else:
                                 logger.info('La scheda ha già risorse umane - OK ')
                                 ru=0
-                                # primo giro 
+                                # primo giro cerco se c'era operatore predefinito
                                 check_inserimento=0
-                                while ru < len(letture2['schede_lavoro'][0]['risorse_umane']):
-                                    if id_mansione == mansioni[ru] and tipo_inserimento_ru[ru] == 0:
+                                while ru < len(letture2['schede_lavoro'][0]['risorse_umane']):                                                            
+                                    if letture2['schede_lavoro'][0]['risorse_umane'][ru]['id']==id_ekovision:
                                         # cambio tipo inserimento (mettendo 2 non dovrei toccarla più)
                                         tipo_inserimento_ru[ru]=2
                                         check_inserimento=1
@@ -1075,7 +1137,36 @@ order by 3
                                         logger.debug(letture2['schede_lavoro'][0]['risorse_umane'][ru])
                                         break
                                     ru=ru+1
-                                # secondo giro 
+                                # secondo giro (persone non inserite)
+                                if check_inserimento == 0:
+                                    logger.info('Non ho trovato la persona tra i predefiniti. Procedo con le ricerche')
+                                    ru=0
+                                    while ru < len(letture2['schede_lavoro'][0]['risorse_umane']):
+                                        if id_mansione == mansioni[ru] and tipo_inserimento_ru[ru] == 0:
+                                            # cambio tipo inserimento (mettendo 2 non dovrei toccarla più)
+                                            tipo_inserimento_ru[ru]=2
+                                            check_inserimento=1
+                                            logger.info('Ho trovato una risorsa umana con mansione {0} e tipo inserimento 0, quindi posso inserirla'.format(id_mansione))
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['id']=id_ekovision 
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['id_progr_ristec']=id_progressivo_tmp 
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['cognome']=cognome_ru # non funziona ma forse non serve
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['nome']=nome_ru # non funziona ma forse non serve
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['data_inizio']=letture2['schede_lavoro'][0]['servizi'][0]['data_inizio']
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['ora_inizio']=letture2['schede_lavoro'][0]['servizi'][0]['ora_inizio']
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['data_fine']=letture2['schede_lavoro'][0]['servizi'][0]['data_fine']
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['ora_fine']=letture2['schede_lavoro'][0]['servizi'][0]['ora_fine']
+                                            
+                                            # se c'è una risorsa tecnica con id da totem e questa risorsa umana è autista, metto il flag autista
+                                            if sportello is not None:
+                                                logger.info(''' C'è una risorsa tecnica sportello {0} da totem, 
+                                                            quindi la risorsa umana con id {1} è autista --> metto flag autista'''.format(sportello, id_ekovision))
+                                                letture2['schede_lavoro'][0]['risorse_umane'][ru]['flg_autista']=1
+                                            else: 
+                                                letture2['schede_lavoro'][0]['risorse_umane'][ru]['flg_autista']=0
+                                            logger.debug(letture2['schede_lavoro'][0]['risorse_umane'][ru])
+                                            break
+                                        ru=ru+1
+                                # terzo giro 
                                 if check_inserimento == 0:
                                     logger.info(f'''Non ho trovato una risorsa umana con mansione {id_mansione} e tipo inserimento 0, 
                                                 quindi cerco una risorsa umana con tipo inserimento 1 per sostituirla''')
@@ -1096,12 +1187,16 @@ order by 3
                                             else: 
                                                 letture2['schede_lavoro'][0]['risorse_umane'][ru]['flg_autista']=0
                                             logger.debug(letture2['schede_lavoro'][0]['risorse_umane'][ru])
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['data_inizio']=letture2['schede_lavoro'][0]['servizi'][0]['data_inizio']
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['ora_inizio']=letture2['schede_lavoro'][0]['servizi'][0]['ora_inizio']
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['data_fine']=letture2['schede_lavoro'][0]['servizi'][0]['data_fine']
+                                            letture2['schede_lavoro'][0]['risorse_umane'][ru]['ora_fine']=letture2['schede_lavoro'][0]['servizi'][0]['ora_fine']
                                             break
                                         ru=ru+1
 
                                 if check_inserimento == 0:
                                     # devo renderlo più comprensibile questo messaggio di errore
-                                    
+                                    logger.warning('Check inserimento vale ancora 0')
                                     msg = f'''{incipit_mail_test}
                                     Non sono riuscito ad inserire la risorsa umana con badge {codice_badge}, 
                                     id ekovision {id_ekovision_mail}, mansione {id_mansione} nella scheda {id_scheda}
@@ -1132,9 +1227,14 @@ order by 3
                                     #warning_message_mail(msg, 'assterritorio@amiu.genova.it', os.path.basename(__file__), logger, 'Scheda di lavoro con risorsa umana non inseribile su Ekovision')
                                     mails_percorso = cerco_mail(curr_c, cod_percorso, datalav, logger)
                                     totem_message_mail(test, msg, mails_percorso,  os.path.basename(__file__), logger, 'Scheda di lavoro con risorsa umana non inseribile su Ekovision')
-
+                        # SE SONO ARRIVATO QUA HO inviato quello che ho potuto
+                        curr_c.execute(query_update_success, (codice_badge, id_percorso, data_percorso, datainsert_registrazione))
                 
-                if eseguita == 0:
+                
+                if eseguita == 0 and letture2_iniziale == letture2:
+                    logger.info('La scheda non è stata modificata, quindi non la salvo su Ekovision')
+                    curr_c.execute(query_update_error, (codice_badge, id_percorso, data_percorso, datainsert_registrazione))
+                elif eseguita == 0:
                     #exit()
                     logger.info('Provo a salvare la scheda')
                     #logger.info(letture2)
