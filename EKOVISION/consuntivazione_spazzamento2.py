@@ -11,43 +11,44 @@ con il nuovo tracciato con chiavi primarie:
 
 '''
 
-#from msilib import type_short
-import os, sys, re  # ,shutil,glob
-
-
-import requests
-from requests.exceptions import HTTPError
-
 import json
+#from msilib import type_short
+import os  # ,shutil,glob
+import re
+import sys
+from datetime import date, datetime, timedelta
+
+import cx_Oracle
+import psycopg2
+import requests
+import xlsxwriter
+from requests.exceptions import HTTPError
 
 #import getopt  # per gestire gli input
 
 #import pymssql
 
-from datetime import date, datetime, timedelta
 
 
-import xlsxwriter
 
-import psycopg2
 
-import cx_Oracle
 
 currentdir = os.path.dirname(os.path.realpath(__file__))
 parentdir = os.path.dirname(currentdir)
 sys.path.append(parentdir)
-from credenziali import *
-
-
+import logging
+import uuid
 
 # per mandare file a EKOVISION
-import pysftp
+import paramiko
+
+from credenziali import *
+
+#import pysftp
 
 
 #import requests
 
-import logging
-import uuid
 
 
 path=os.path.dirname(sys.argv[0]) 
@@ -67,32 +68,25 @@ errorfile='{0}/log/error_{1}.log'.format(path,nome)
 
 
 
+# libreria per scrivere file csv
+import csv
 # libreria per invio mail
-import email, smtplib, ssl
+import email
 import mimetypes
-from email.mime.multipart import MIMEMultipart
+import smtplib
+import ssl
 from email import encoders
 from email.message import Message
 from email.mime.audio import MIMEAudio
 from email.mime.base import MIMEBase
 from email.mime.image import MIMEImage
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+
+from descrizione_percorso import *
+
 from invio_messaggio import *
 
-# libreria per scrivere file csv
-import csv
-
-
-from descrizione_percorso import *  
-    
-
-
-
- 
-
-
-    
-    
 # Create a custom logger
 logging.basicConfig(
     level=logging.DEBUG,
@@ -245,51 +239,66 @@ and ve.id_causale <> %s'''
     
     
     # query (da lanciare su SIT) che verifica eventuali non previsti
-    query_spazz_np='''select p.cod_percorso, 
-    p.id_turno, 
-    ap.id_asta, 
-    fo.freq_binaria as freq_elemento, 
-    fo2.freq_binaria  as freq_percorso, 
-    fo3.freq_binaria  as differenza,
-    ap.ripasso, 
-    greatest(ap.data_inserimento, ep.data_inizio_validita)::date+1 as data_inserimento,
-    coalesce(ap.data_eliminazione, ep.data_fine_validita)::date+1 as data_eliminazione,
-    ep.data_inizio_validita::date, 
-    ep.data_fine_validita::date,
-    concat(ap.id_asta_percorso,'_') as id_asta_percorso,
-    null as id_elemento_asta_percorso 
-    from (select id_asta_percorso, id_percorso,
-    id_asta,
-    coalesce(data_inserimento, to_date('19700101','YYYYMMDD')) as data_inserimento, 
-    frequenza,
-    ripasso_fittizio as ripasso,
-    tipo,
-    to_date('20991231', 'YYYYMMDD') as data_eliminazione from elem.aste_percorso ap 
-    union 
-    select id_asta_percorso, 
-    id_percorso,
-    id_asta,
-    coalesce(data_inserimento, to_date('19700101','YYYYMMDD')) as data_inserimento,
-    frequenza,
-    null as ripasso, 
-    tipo,
-    data_eliminazione from history.aste_percorso ap)
-    ap 
-    join elem.percorsi p on p.id_percorso = ap.id_percorso 
-    join anagrafe_percorsi.date_percorsi_sit_uo dpsu on p.id_percorso = dpsu.id_percorso_sit 
-    join etl.frequenze_ok fo on fo.cod_frequenza = ap.frequenza::int
-    join etl.frequenze_ok fo2 on fo2.cod_frequenza = p.frequenza
-    join elem.servizi s on s.id_servizio = p.id_servizio 
-    join anagrafe_percorsi.elenco_percorsi ep on ep.cod_percorso = p.cod_percorso 
-    	and to_date(%s, 'YYYYMMDD') >= ep.data_inizio_validita 
-    	and to_date(%s, 'YYYYMMDD') < ep.data_fine_ekovision 
-    left join etl.frequenze_ok fo3 on fo3.cod_frequenza = (p.frequenza-ap.frequenza::int)
-    where p.cod_percorso = %s
-    and to_date(%s, 'YYYYMMDD') /*between dpsu.data_inizio_validita and dpsu.data_fine_validita*/
-    between greatest(ap.data_inserimento, ep.data_inizio_validita)::date+1 
-    and coalesce(ap.data_eliminazione, ep.data_fine_ekovision)::date+1
-    and treg_eko.verify_daily_frequency(ap.frequenza::int, to_date(%s, 'YYYYMMDD'), ep.freq_settimane )=0
-    /*and ap.tipo = 'servizio'*/
+    query_spazz_np='''with tab as (
+SELECT codice_modello_servizio, ordine, objecy_type, 
+  codice, quantita, lato_servizio, percent_trattamento,frequenza,
+  ripasso, numero_passaggi, replace(replace(coalesce(nota,''),'DA PIAZZOLA',''),';', ' - ') as nota,
+  codice_qualita, codice_tipo_servizio, data_inizio, 
+  coalesce(to_char(to_date(data_fine, 'YYYYMMDD')- interval '1' day ,'YYYYMMDD'), '20991231') as data_fine, 
+  id_asta_percorso, id_elemento_asta_percorso
+	 FROM anagrafe_percorsi.v_percorsi_elementi_tratti 
+    where data_inizio < coalesce(data_fine, '20991231')
+    and codice_modello_servizio = %s
+union all
+SELECT codice_modello_servizio, ordine, objecy_type, 
+  codice, quantita, lato_servizio, percent_trattamento,frequenza,
+  ripasso, numero_passaggi, replace(replace(coalesce(nota,''),'DA PIAZZOLA',''),';', ' - ') as nota,
+  codice_qualita, codice_tipo_servizio, data_inizio, 
+  coalesce(to_char(to_date(data_fine, 'YYYYMMDD')- interval '1' day ,'YYYYMMDD'), '20991231') as data_fine,
+  id_asta_percorso, id_elemento_asta_percorso
+	 FROM anagrafe_percorsi.v_percorsi_elementi_tratti_ovs 
+  where data_inizio < coalesce(data_fine, '20991231')
+    and codice_modello_servizio = %s
+union all
+SELECT codice_modello_servizio, ordine, objecy_type, 
+  codice, quantita, lato_servizio, percent_trattamento,frequenza,
+  ripasso, numero_passaggi, replace(replace(coalesce(nota,''),'DA PIAZZOLA',''),';', ' - ') as nota,
+  codice_qualita, codice_tipo_servizio, data_inizio, 
+  coalesce(to_char(to_date(data_fine, 'YYYYMMDD')- interval '1' day ,'YYYYMMDD'), '20991231') as data_fine, 
+  id_asta_percorso, id_elemento_asta_percorso
+	 FROM anagrafe_percorsi.mv_percorsi_elementi_tratti_dismessi 
+  where data_inizio < coalesce(data_fine, '20991231')
+  and codice_modello_servizio = %s
+) 
+select distinct p.cod_percorso, 
+p.id_turno, 
+tab.codice as id_asta, 
+fo.freq_binaria as freq_elemento, 
+fo2.freq_binaria  as freq_percorso, 
+fo3.freq_binaria  as differenza,
+tab.ripasso, 
+to_date(tab.data_inizio, 'YYYYMMDD')  as data_inserimento,
+to_date(tab.data_fine,'YYYYMMDD') as data_eliminazione,
+to_date(tab.data_inizio, 'YYYYMMDD')  as  data_inizio_validita,
+to_date(tab.data_fine,'YYYYMMDD') as data_fine_validita,
+--concat(ap.id_asta_percorso,'_') as id_asta_percorso,
+concat(tab.id_asta_percorso,'_') as id_asta_percorso,
+null as id_elemento_asta_percorso 
+from tab
+join anagrafe_percorsi.date_percorsi_sit_uo dpsu on dpsu.cod_percorso = tab.codice_modello_servizio 
+and to_date(%s, 'YYYYMMDD') between dpsu.data_inizio_validita and (dpsu.data_fine_validita -1)
+join elem.percorsi p on p.id_percorso = dpsu.id_percorso_sit 
+join etl.frequenze_ok fo on fo.cod_frequenza = tab.frequenza
+join etl.frequenze_ok fo2 on fo2.cod_frequenza = p.frequenza
+/* join elem.servizi s on s.id_servizio = p.id_servizio */
+join anagrafe_percorsi.elenco_percorsi ep on ep.cod_percorso = p.cod_percorso 
+	and to_date(%s, 'YYYYMMDD') >= ep.data_inizio_validita 
+and to_date(%s, 'YYYYMMDD') < ep.data_fine_ekovision 
+left join etl.frequenze_ok fo3 on fo3.cod_frequenza = (p.frequenza-tab.frequenza)
+where p.cod_percorso = %s
+and %s between tab.data_inizio and tab.data_fine
+and treg_eko.verify_daily_frequency(tab.frequenza, to_date('20260101', 'YYYYMMDD'), ep.freq_settimane )=0
+/*and ap.tipo = 'servizio'*/
     '''
     
     
@@ -363,6 +372,8 @@ and ve.id_causale <> %s'''
         where
         e.idpercorso = %s
         and datalav = to_date( %s, 'YYYYMMDD')
+        and e.datalav >= t.data_inizio 
+        and e.datalav <= t.data_fine
         /*and
         e.datalav <= (select max(datalav) + interval '3' day from  spazzamento.invio_consuntivazioni_ekovision ice)*/
         group by 
@@ -425,6 +436,8 @@ and ve.id_causale <> %s'''
             (substr(e.id,1,1) = 'a'
             and substr(e.id,3)::int > (select coalesce(max(max_id),0) from spazzamento.invio_consuntivazioni_a_ekovision ice)
             )
+            and e.datalav >= t.data_inizio 
+            and e.datalav <= t.data_fine
             /*and
             e.datalav <= (select max(datalav) + interval '3' day from  spazzamento.invio_consuntivazioni_ekovision ice)*/
             group by 
@@ -477,6 +490,8 @@ and ve.id_causale <> %s'''
             left join spazzamento.causali_testi ct on trim(e.causale) ilike trim(ct.descrizione)
             left join servizi.mail_ut mu on mu.id_uo::int  =t.id_uo::int 
             where e.datalav = to_date(%s, 'YYYYMMDD')
+            and e.datalav >= t.data_inizio 
+            and e.datalav <= t.data_fine
             group by 
             substr(e.id,3),
             e.idpercorso,
@@ -597,11 +612,12 @@ and ve.id_causale <> %s'''
                 select distinct id_percorso_sit  from anagrafe_percorsi.date_percorsi_sit_uo ep 
                 where id_percorso_sit is not null  
                 and cod_percorso = %s 
-                and data_inizio_validita < %s 
-                and data_fine_validita >= %s
+                and data_inizio_validita <= %s 
+                and data_fine_validita > %s
             ) and id_asta in (
                 select id_asta from elem.aste where id_via= %s
-            )'''
+            ) and ap.data_inserimento <= %s
+            and ap.data_eliminazione > %s '''
             # se nota asta fosse nulla
             if vv[4]==None:
                 query_aste='''{} and (ap.nota is null or trim(ap.nota) = '') '''.format(query_aste)
@@ -616,7 +632,7 @@ and ve.id_causale <> %s'''
                     and to_char(datalav, 'YYYY-MM-DD') = %s
                     and tappa=%s
                     and substr(e.id,3)::int <> %s 
-                    and ((punteggio::int > %s) or left(codice,2) ilike 'ut')
+                    and ((punteggio::int >= %s) or left(codice,2) ilike 'ut')
                     '''
                 
             try:
@@ -638,9 +654,9 @@ and ve.id_causale <> %s'''
                 try:
                     # se nota asta fosse nulla
                     if vv[4]==None:
-                        curr.execute(query_aste, (vv[2], vv[1], vv[2], vv[2], vv[3]))
+                        curr.execute(query_aste, (vv[2], vv[1], vv[2], vv[2], vv[3], vv[2], vv[2],))
                     else:
-                        curr.execute(query_aste, (vv[2], vv[1], vv[2], vv[2], vv[3], vv[4]))
+                        curr.execute(query_aste, (vv[2], vv[1], vv[2], vv[2], vv[3], vv[2], vv[2], vv[4]))
                     lista_aste=curr.fetchall()
                 except Exception as e:
                     logger.error('NON TROVO LE ASTE SUL SIT')
@@ -734,10 +750,13 @@ and ve.id_causale <> %s'''
         # a questo punto cerco i non previsti e li aggiungo
         day_p=datetime.strptime(date_distinct[k], '%Y%m%d').date()           
         try:
-            curr.execute(query_spazz_np, (date_distinct[k],
+            curr.execute(query_spazz_np, (cod_percorsi_distinct[k],
+                                          cod_percorsi_distinct[k],
+                                          cod_percorsi_distinct[k],
+                                          date_distinct[k],
+                                        date_distinct[k],
                                         date_distinct[k],
                                         cod_percorsi_distinct[k],
-                                        date_distinct[k],
                                         date_distinct[k],))
             lista_aste_np=curr.fetchall() # questi sono solo elemeni non previsti
         except Exception as e:
@@ -967,7 +986,9 @@ and ve.id_causale <> %s'''
                             and data_fine_validita >= %s
                         ) and id_asta in (
                             select id_asta from elem.aste where id_via= %s
-                        )'''
+                        )
+                        and ap.data_inserimento::date < %s
+                        and ap.data_eliminazione::date >= %s'''
                         
                         
                         # se nota asta fosse nulla
@@ -981,9 +1002,9 @@ and ve.id_causale <> %s'''
                         try:
                             # se nota asta fosse nulla
                             if vv[4]==None:
-                                curr.execute(query_aste, (vv[2], vv[1], vv[2], vv[2], vv[3]))
+                                curr.execute(query_aste, (vv[2], vv[1], vv[2], vv[2], vv[3], vv[2], vv[2]))
                             else:
-                                curr.execute(query_aste, (vv[2], vv[1], vv[2], vv[2], vv[3], vv[4]))
+                                curr.execute(query_aste, (vv[2], vv[1], vv[2], vv[2], vv[3],vv[2], vv[2], vv[4]))
                             lista_aste=curr.fetchall()
                         except Exception as e:
                             logger.error('NON TROVO LE ASTE SUL SIT')
@@ -1098,12 +1119,14 @@ and ve.id_causale <> %s'''
                         try:
                             curr2.execute(query_causale, (int(id_causale_eko),))
                             row_result=curr2.fetchone()
-                            id_amiu= row_result[0]
-                            descrizione_causale=row_result[1]
+                            if row_result is not None:
+                                id_amiu = row_result[0]
+                                descrizione_causale = row_result[1]
+                            else: 
+                                descrizione_causale='CAUSALE EKOVISION NON TROVATA CONTROLLARE LE TABELLE SU HUB'
+                                id_amiu=0
                         except Exception as e:
                             logger.error(e)
-                            descrizione_causale='CAUSALE EKOVISION NON TROVATA CONTROLLARE LE TABELLE SU HUB'
-                            id_amiu=0
                         #logger.info(f'id amiu: {id_amiu}')
                         curr2.close()
                         # verifico se ci sono causali diverse
@@ -1159,8 +1182,8 @@ and ve.id_causale <> %s'''
     '''
     try:    
         nome_csv_ekovision="consuntivazioni_spazzamento_{0}.csv".format(giorno_file)
-        file_preconsuntivazioni_ekovision="{0}/consuntivazioni/{1}".format(path,nome_csv_ekovision)
-        fp = open(file_preconsuntivazioni_ekovision, 'w', encoding='utf-8')
+        file_cons_ekovision="{0}/consuntivazioni/{1}".format(path,nome_csv_ekovision)
+        fp = open(file_cons_ekovision, 'w', encoding='utf-8')
                       
         fieldnames = ['cod_percorso', 'data', 'id_turno', 'id_componente','id_tratto',
                         'flag_esecuzione', 'causale', 'nota_causale', 
@@ -1239,7 +1262,7 @@ and ve.id_causale <> %s'''
         message.attach(MIMEText(body, "html"))
 
         # aggiunto allegato (usando la funzione importata)
-        allegato(message, file_preconsuntivazioni_ekovision, nome_csv_ekovision)
+        allegato(message, file_cons_ekovision, nome_csv_ekovision)
         
         #text = message.as_string()
 
@@ -1260,16 +1283,17 @@ and ve.id_causale <> %s'''
         conn.close()
         exit()
 
+
+    '''
     logger.info('Invio file con la consuntivazione spazzamento via SFTP')
     try: 
         cnopts = pysftp.CnOpts()
         cnopts.hostkeys = None
         srv = pysftp.Connection(host=url_ev_sftp, username=SFTP_USER,
-    password=SFTP_PWD, port= port_ev_sftp,  cnopts=cnopts,
-    log="/tmp/pysftp.log")
+    password=SFTP_PWD, port= port_ev_sftp,  cnopts=cnopts)
 
         with srv.cd('sch_lav_cons/in/'): #chdir to public
-            srv.put(file_preconsuntivazioni_ekovision) #upload file to nodejs/
+            srv.put(file_cons_ekovision) #upload file to nodejs/
 
         # Closes the connection
         srv.close()
@@ -1277,6 +1301,40 @@ and ve.id_causale <> %s'''
         logger.error('problema invio SFTP')
         logger.error(e)
         check_ekovision=103 # problema invio SFTP  
+    '''
+    
+    logger.info('Invio file con la consuntivazione raccolta via SFTP')
+    
+    try:
+        ssh = paramiko.SSHClient()
+
+        # Equivale a cnopts.hostkeys = None
+        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+
+        ssh.connect(
+            hostname=url_ev_sftp,
+            port=port_ev_sftp,
+            username=SFTP_USER,
+            password=SFTP_PWD,
+            timeout=30
+        )
+
+        sftp = ssh.open_sftp()
+
+        remote_file = f"sch_lav_cons/in/{os.path.basename(file_cons_ekovision)}"
+
+        sftp.put(
+            file_cons_ekovision,
+            remote_file
+        )
+
+        sftp.close()
+        ssh.close()
+
+    except Exception as e:
+        logger.error('problema invio SFTP')
+        logger.exception(e)  # meglio di logger.error(e)
+        check_ekovision = 103
     
     currc.close()
     currc1.close()
@@ -1395,15 +1453,15 @@ if __name__ == "__main__":
         main(
             SFTP_USER,
             SFTP_PWD,
-            cod_percorso_debug='0213233701',
-            datalav_debug='20260924'
+            cod_percorso_debug='0201008601',
+            datalav_debug='20261204'
         )
         error_log_mail(errorfile, 'assterritorio@amiu.genova.it', os.path.basename(__file__), logger)
 
     elif debug == 2:
 
         data_start = datetime.strptime("20260101", "%Y%m%d").date()
-        data_end = datetime.strptime("20260901", "%Y%m%d").date()
+        data_end = datetime.strptime("20260201", "%Y%m%d").date()
 
         data = data_start
         logger.info(f'SFTP = {SFTP_USER}')

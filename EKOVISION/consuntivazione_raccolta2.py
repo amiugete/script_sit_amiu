@@ -41,9 +41,12 @@ import logging
 import uuid
 
 # per mandare file a EKOVISION
-import pysftp
+import paramiko
 
 from credenziali import *
+
+#import pysftp
+
 
 #import requests
 
@@ -236,54 +239,66 @@ and ve.id_causale::int <> %s'''
             
     
     # query (da lanciare su SIT) che verifica eventuali non previsti
-    query_racc_np='''select distinct p.cod_percorso, 
-    p.id_turno, 
-    eap.id_elemento, 
-    fo.freq_binaria as freq_elemento, 
-    fo2.freq_binaria  as freq_percorso, 
-    fo3.freq_binaria  as differenza,
-    eap.ripasso, 
-    greatest(ap.data_inserimento, eap.data_inserimento)::date+1 as data_inserimento,
-    coalesce(eap.data_eliminazione, dpsu.data_fine_validita)::date+1 as data_eliminazione,
-    dpsu.data_inizio_validita::date, 
-    dpsu.data_fine_validita::date,
-    concat(ap.id_asta_percorso,'_',ee.id_piazzola) as id_asta_percorso,
-    eap.id_elemento_asta_percorso 
-    from (select id_asta_percorso, id_percorso,data_inserimento, frequenza from elem.aste_percorso ap 
-    union 
-    select id_asta_percorso, id_percorso,data_inserimento, frequenza  from history.aste_percorso ap)
-    ap 
-    join elem.percorsi p on p.id_percorso = ap.id_percorso 
-    join anagrafe_percorsi.date_percorsi_sit_uo dpsu on p.id_percorso = dpsu.id_percorso_sit 
-    join (select id_asta_percorso, 
-    id_elemento, frequenza, ripasso, data_inserimento, null as data_eliminazione,
-    id_elemento_asta_percorso
-    from elem.elementi_aste_percorso  
-    union 
-    select id_asta_percorso, 
-    id_elemento, frequenza, ripasso, data_inserimento, data_eliminazione,
-    id_elemento_asta_percorso
-    from history.elementi_aste_percorso ) eap on ap.id_asta_percorso = eap.id_asta_percorso 
-    join 
-	(select id_elemento, id_piazzola  from elem.elementi e 
-	union 
-	select id_elemento, id_piazzola  from history.elementi e
-	) ee on ee.id_elemento = eap.id_elemento
-    join etl.frequenze_ok fo on fo.cod_frequenza = eap.frequenza::int
-    join etl.frequenze_ok fo2 on fo2.cod_frequenza = p.frequenza
-    join elem.servizi s on s.id_servizio = p.id_servizio 
-    join anagrafe_percorsi.elenco_percorsi ep on ep.cod_percorso = p.cod_percorso 
-    	and to_date(%s, 'YYYYMMDD') >= ep.data_inizio_validita 
-    	and to_date(%s, 'YYYYMMDD') < ep.data_fine_ekovision 
-    left join etl.frequenze_ok fo3 on fo3.cod_frequenza = (p.frequenza-eap.frequenza::int)
-    where p.cod_percorso = %s
-    and to_date(%s, 'YYYYMMDD') /*between dpsu.data_inizio_validita and dpsu.data_fine_validita*/
-    between greatest(ap.data_inserimento, eap.data_inserimento)::date+1 
-    and coalesce(eap.data_eliminazione, dpsu.data_fine_validita)::date+1
-    and treg_eko.verify_daily_frequency(eap.frequenza::int, to_date(%s, 'YYYYMMDD'), ep.freq_settimane )=0
-    /*and ap.frequenza is not null*/
-    /*and eap.frequenza::int <> p.frequenza*/ 
-    and s.riempimento > 0 '''
+    query_racc_np='''with tab as (
+SELECT codice_modello_servizio, ordine, objecy_type, 
+  codice, quantita, lato_servizio, percent_trattamento,frequenza,
+  ripasso, numero_passaggi, replace(replace(coalesce(nota,''),'DA PIAZZOLA',''),';', ' - ') as nota,
+  codice_qualita, codice_tipo_servizio, data_inizio, 
+  coalesce(to_char(to_date(data_fine, 'YYYYMMDD')- interval '1' day ,'YYYYMMDD'), '20991231') as data_fine, 
+  id_asta_percorso, id_elemento_asta_percorso
+	 FROM anagrafe_percorsi.v_percorsi_elementi_tratti where data_inizio < coalesce(data_fine, '20991231')
+	 and codice_modello_servizio = %s
+union all
+SELECT codice_modello_servizio, ordine, objecy_type, 
+  codice, quantita, lato_servizio, percent_trattamento,frequenza,
+  ripasso, numero_passaggi, replace(replace(coalesce(nota,''),'DA PIAZZOLA',''),';', ' - ') as nota,
+  codice_qualita, codice_tipo_servizio, data_inizio, 
+  coalesce(to_char(to_date(data_fine, 'YYYYMMDD')- interval '1' day ,'YYYYMMDD'), '20991231') as data_fine,
+  id_asta_percorso, id_elemento_asta_percorso
+	 FROM anagrafe_percorsi.v_percorsi_elementi_tratti_ovs where data_inizio < coalesce(data_fine, '20991231')
+	and codice_modello_servizio = %s
+union all
+SELECT codice_modello_servizio, ordine, objecy_type, 
+  codice, quantita, lato_servizio, percent_trattamento,frequenza,
+  ripasso, numero_passaggi, replace(replace(coalesce(nota,''),'DA PIAZZOLA',''),';', ' - ') as nota,
+  codice_qualita, codice_tipo_servizio, data_inizio, 
+  coalesce(to_char(to_date(data_fine, 'YYYYMMDD')- interval '1' day ,'YYYYMMDD'), '20991231') as data_fine, 
+  id_asta_percorso, id_elemento_asta_percorso
+	 FROM anagrafe_percorsi.mv_percorsi_elementi_tratti_dismessi where data_inizio < coalesce(data_fine, '20991231')
+	and codice_modello_servizio = %s
+) 
+select distinct p.cod_percorso, 
+p.id_turno, 
+tab.codice as id_asta, 
+fo.freq_binaria as freq_elemento, 
+fo2.freq_binaria  as freq_percorso, 
+fo3.freq_binaria  as differenza,
+tab.ripasso, 
+to_date(tab.data_inizio, 'YYYYMMDD')  as data_inserimento,
+to_date(tab.data_fine,'YYYYMMDD') as data_eliminazione,
+to_date(tab.data_inizio, 'YYYYMMDD')  as  data_inizio_validita,
+to_date(tab.data_fine,'YYYYMMDD') as data_fine_validita,
+--concat(ap.id_asta_percorso,'_') as id_asta_percorso,
+concat(tab.id_asta_percorso,'_',e.id_piazzola) as id_asta_percorso,
+tab.id_elemento_asta_percorso 
+from tab
+left join (select id_elemento, coalesce(id_piazzola::text, '') as id_piazzola from elem.elementi e1
+union all select id_elemento, coalesce(id_piazzola::text, '') as id_piazzola from history.elementi e1) e 
+	on e.id_elemento = tab.codice
+join anagrafe_percorsi.date_percorsi_sit_uo dpsu on dpsu.cod_percorso = tab.codice_modello_servizio 
+and to_date(%s, 'YYYYMMDD') between dpsu.data_inizio_validita and (dpsu.data_fine_validita -1)
+join elem.percorsi p on p.id_percorso = dpsu.id_percorso_sit 
+join etl.frequenze_ok fo on fo.cod_frequenza = tab.frequenza
+join etl.frequenze_ok fo2 on fo2.cod_frequenza = p.frequenza
+/* join elem.servizi s on s.id_servizio = p.id_servizio */
+join anagrafe_percorsi.elenco_percorsi ep on ep.cod_percorso = p.cod_percorso 
+	and to_date(%s, 'YYYYMMDD') >= ep.data_inizio_validita 
+and to_date(%s, 'YYYYMMDD') < ep.data_fine_ekovision 
+left join etl.frequenze_ok fo3 on fo3.cod_frequenza = (p.frequenza-tab.frequenza)
+where p.cod_percorso = %s
+and %s between tab.data_inizio and tab.data_fine
+and treg_eko.verify_daily_frequency(tab.frequenza, to_date(%s, 'YYYYMMDD'), ep.freq_settimane )=0
+/*and ap.tipo = 'servizio'*/'''
     
     
     
@@ -325,6 +340,8 @@ and ve.id_causale::int <> %s'''
             and*/ datalav >= '2024-01-29'
             and codice not in ('1111', '2222', '3333', '4444', '8888', '9998', '9999')
             and e.id > (select coalesce(max(max_id),0) from raccolta.invio_consuntivazioni_ekovision ice)
+            and e.datalav >= t.data_inizio 
+            and e.datalav <= t.data_fine
             group by 
             e.id, 
             t.id_percorso,
@@ -374,6 +391,8 @@ and ve.id_causale::int <> %s'''
             and codice not in ('1111', '2222', '3333', '4444', '8888', '9998', '9999')
             and datalav = to_date(%s, 'YYYYMMDD')
             and t.id_percorso = %s
+            and e.datalav >= t.data_inizio 
+            and e.datalav <= t.data_fine
             group by 
             e.id, 
             t.id_percorso,
@@ -422,6 +441,8 @@ and ve.id_causale::int <> %s'''
             /*(trim(replace(e.causale, ' - (no in questa giornata)', '')) != '' /*or e.fatto >0*/) 
             and*/ datalav = to_date(%s, 'YYYYMMDD')
             and codice not in ('1111', '2222', '3333', '4444', '8888', '9998', '9999')
+            and e.datalav >= t.data_inizio 
+            and e.datalav <= t.data_fine
             group by 
             e.id, 
             t.id_percorso,
@@ -608,8 +629,8 @@ and ve.id_causale::int <> %s'''
                                 select id_elemento, id_piazzola, e.tipo_elemento  from history.elementi e
                                 ) ee on ee.id_elemento = eap1.id_elemento     
                                 where ee.id_piazzola= %s and ee.tipo_elemento = %s
-                                and coalesce(data_eliminazione, '2099-12-31')::date >= %s 
-                                and data_inserimento::date < %s
+                                and coalesce(eap1.data_eliminazione, '2099-12-31')::date >= %s 
+                                and eap1.data_inserimento::date < %s
                                 '''
             
             try:
@@ -637,10 +658,14 @@ and ve.id_causale::int <> %s'''
                 # controllo sulla consuntivazione pregressa
                 
                 if conteggio <vv[6]:
-                    esec=1;
-                    caus=100;
+                    esec=1
+                    caus=100
                 else: 
-                    esec=0;
+                    if int(vv[8]) == 100: # questo controllo con il nuovo totem non dovrebbe più servire
+                        esec=1
+                        logger.warning('La colonna fatto presenta 0, ma la causale è 100')
+                    else:
+                        esec=0
                     caus=vv[8]
                 
                 # versione hub
@@ -759,7 +784,11 @@ and ve.id_causale::int <> %s'''
         # a questo punto cerco i non previsti e li aggiungo
         day_p=datetime.strptime(date_distinct[k], '%Y%m%d').date()           
         try:
-            curr.execute(query_racc_np, (date_distinct[k],
+            curr.execute(query_racc_np, (cod_percorsi_distinct[k],
+                                         cod_percorsi_distinct[k],
+                                         cod_percorsi_distinct[k],
+                                         date_distinct[k],
+                                        date_distinct[k],
                                         date_distinct[k],
                                         cod_percorsi_distinct[k],
                                         date_distinct[k],
@@ -1044,8 +1073,8 @@ and ve.id_causale::int <> %s'''
         '''
         try:    
             nome_csv_ekovision="consuntivazioni_raccolta_{0}.csv".format(giorno_file)
-            file_preconsuntivazioni_ekovision="{0}/consuntivazioni/{1}".format(path,nome_csv_ekovision)
-            fp = open(file_preconsuntivazioni_ekovision, 'w', encoding='utf-8')
+            file_cons_ekovision="{0}/consuntivazioni/{1}".format(path,nome_csv_ekovision)
+            fp = open(file_cons_ekovision, 'w', encoding='utf-8')
                         
             fieldnames = ['cod_percorso', 'data', 'id_turno', 'id_componente','id_tratto',
                             'flag_esecuzione', 'causale', 'nota_causale', 'sorgente_dati', 
@@ -1119,7 +1148,7 @@ and ve.id_causale::int <> %s'''
             message.attach(MIMEText(body, "html"))
     
             # aggiunto allegato (usando la funzione importata)
-            allegato(message, file_preconsuntivazioni_ekovision, nome_csv_ekovision)
+            allegato(message, file_cons_ekovision, nome_csv_ekovision)
             
             #text = message.as_string()
     
@@ -1140,9 +1169,8 @@ and ve.id_causale::int <> %s'''
             conn.close()
             exit()
         
-        ########################################
-        ####  Qua sarebbe da migrare a PARAMIKO
-        ########################################
+
+        '''
         logger.info('Invio file con la consuntivazione raccolta via SFTP')
         try: 
             cnopts = pysftp.CnOpts()
@@ -1159,7 +1187,45 @@ and ve.id_causale::int <> %s'''
             logger.error('problema invio SFTP')
             logger.error(e)
             check_ekovision=103 # problema invio SFTP  
+        '''
         
+
+
+        logger.info('Invio file con la consuntivazione raccolta via SFTP')
+
+        try:
+            ssh = paramiko.SSHClient()
+
+            # Equivale a cnopts.hostkeys = None
+            ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+
+            ssh.connect(
+                hostname=url_ev_sftp,
+                port=port_ev_sftp,
+                username=SFTP_USER,
+                password=SFTP_PWD,
+                timeout=30
+            )
+
+            sftp = ssh.open_sftp()
+
+            remote_file = f"sch_lav_cons/in/{os.path.basename(file_cons_ekovision)}"
+
+            sftp.put(
+                file_cons_ekovision,
+                remote_file
+            )
+
+            sftp.close()
+            ssh.close()
+
+        except Exception as e:
+            logger.error('problema invio SFTP')
+            logger.exception(e)  # meglio di logger.error(e)
+            check_ekovision = 103
+            
+            
+            
         currc.close()
         currc1.close()
         connc.close()
@@ -1234,15 +1300,15 @@ if __name__ == "__main__":
         main(
             SFTP_USER,
             SFTP_PWD,
-            cod_percorso_debug='0101004101',
-            datalav_debug='20260101'
+            cod_percorso_debug= '0101360001',
+            datalav_debug= '20261204'
         )
         error_log_mail(errorfile, 'assterritorio@amiu.genova.it', os.path.basename(__file__), logger)
 
     elif debug == 2:
 
         data_start = datetime.strptime("20260101", "%Y%m%d").date()
-        data_end = datetime.strptime("20260901", "%Y%m%d").date()
+        data_end = datetime.strptime("20260201", "%Y%m%d").date()
 
         data = data_start
         logger.info(f'SFTP = {SFTP_USER}')

@@ -11,43 +11,41 @@ Lo script si occupa della consuntivazione spazzamento:
 
 '''
 
-#from msilib import type_short
-import os, sys, re  # ,shutil,glob
-
-
-import requests
-from requests.exceptions import HTTPError
-
 import json
+#from msilib import type_short
+import os  # ,shutil,glob
+import re
+import sys
+from datetime import date, datetime, timedelta
+
+import cx_Oracle
+import psycopg2
+import requests
+import xlsxwriter
+from requests.exceptions import HTTPError
 
 #import getopt  # per gestire gli input
 
 #import pymssql
 
-from datetime import date, datetime, timedelta
 
 
-import xlsxwriter
 
-import psycopg2
 
-import cx_Oracle
 
 currentdir = os.path.dirname(os.path.realpath(__file__))
 parentdir = os.path.dirname(currentdir)
 sys.path.append(parentdir)
-from credenziali import *
-
-
+import logging
+import uuid
 
 # per mandare file a EKOVISION
 import pysftp
 
+from credenziali import *
 
 #import requests
 
-import logging
-import uuid
 
 
 path=os.path.dirname(sys.argv[0]) 
@@ -67,25 +65,24 @@ errorfile='{0}/log/error_{1}.log'.format(path,nome)
 
 
 
+# libreria per scrivere file csv
+import csv
 # libreria per invio mail
-import email, smtplib, ssl
+import email
 import mimetypes
-from email.mime.multipart import MIMEMultipart
+import smtplib
+import ssl
 from email import encoders
 from email.message import Message
 from email.mime.audio import MIMEAudio
 from email.mime.base import MIMEBase
 from email.mime.image import MIMEImage
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+
+from descrizione_percorso import *
+
 from invio_messaggio import *
-
-# libreria per scrivere file csv
-import csv
-
-
-from descrizione_percorso import *  
-    
-
 
 debug= 0
     
@@ -1041,8 +1038,7 @@ and ve.id_causale <> %s'''
         cnopts = pysftp.CnOpts()
         cnopts.hostkeys = None
         srv = pysftp.Connection(host=url_ev_sftp, username=user_ev_sftp,
-    password=pwd_ev_sftp, port= port_ev_sftp,  cnopts=cnopts,
-    log="/tmp/pysftp.log")
+    password=pwd_ev_sftp, port= port_ev_sftp,  cnopts=cnopts)
 
         with srv.cd('sch_lav_cons/in/'): #chdir to public
             srv.put(file_preconsuntivazioni_ekovision) #upload file to nodejs/
