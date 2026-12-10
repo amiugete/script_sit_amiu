@@ -67,7 +67,12 @@ def cfr_tappe(tappe_sit, tappe_uo, logger):
             if tappe_sit[k][1]!=tappe_uo[k][1]:
                 check=1    
             # riferimento 3
-            if (tappe_uo[k][3] is None and tappe_sit[k][3] is None) or ( (not tappe_uo[k][3] or re.search("^\s*$", tappe_uo[k][3])) and (not tappe_sit[k][3] or re.search("^\s*$", tappe_sit[k][3])) ):
+            #if (tappe_uo[k][3] is None and tappe_sit[k][3] is None) or ( (not tappe_uo[k][3] or re.search("^\s*$", tappe_uo[k][3])) and (not tappe_sit[k][3] or re.search("^\s*$", tappe_sit[k][3])) ):
+            #  or "" trasforma None in una stringa vuota.
+            # .strip() elimina spazi, tabulazioni e caratteri di fine riga all'inizio e alla fine.
+            # not verifica che il risultato sia vuoto
+            # con questa prima condizione elimino tutti i casi di stringhe vuote o simili, dentro l'else verifico poi che effettivamente sia le stringhe siano diverse
+            if not (tappe_uo[k][3] or "").strip() and not (tappe_sit[k][3] or "").strip():
                 check1=0
             else:
                 if tappe_sit[k][3]!=tappe_uo[k][3]:
@@ -88,7 +93,8 @@ def cfr_tappe(tappe_sit, tappe_uo, logger):
             if tappe_sit[k][8]!=tappe_uo[k][8]:
                 check=1  
             # nota via  7
-            if (tappe_uo[k][7] is None and tappe_sit[k][7] is None) or ( (not tappe_uo[k][7] or re.search("^\s*$", tappe_uo[k][7])) and (not tappe_sit[k][7] or re.search("^\s*$", tappe_sit[k][7])) ):
+            #if (tappe_uo[k][7] is None and tappe_sit[k][7] is None) or ( (not tappe_uo[k][7] or re.search("^\s*$", tappe_uo[k][7])) and (not tappe_sit[k][7] or re.search("^\s*$", tappe_sit[k][7])) ):
+            if not (tappe_uo[k][7] or "").strip() and not (tappe_sit[k][7] or "").strip():
                 check1=0
             else:
                 if tappe_sit[k][7]!=tappe_uo[k][7] and tappe_uo[k][6] is None: # questo controllo va fatto solo nel caso di spazzamenti (ripasso is null)
@@ -1633,15 +1639,16 @@ from (
     
     # prima di tutto controllo che le variabili siano inizializzate. Nel caso in cui non ci siano state variazioni li inizializzo ora a 0
     
-    try:
-        check_error
-    except NameError:
-        check_error = 0  
+    if check_error not in locals():
+        if check_error not in globals():
+            check_error= 0
     
-    try:
-        check_ekovision
-    except NameError:
-        check_ekovision = 0      
+   
+    
+    if check_ekovision not in locals():
+        if check_ekovision not in globals():
+            check_ekovision= 0
+         
         
         
           
